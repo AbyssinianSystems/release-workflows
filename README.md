@@ -2,7 +2,68 @@
 
 Shared GitHub Actions workflows that build, approve, tag and publish releases for AbyssinianSystems projects and RustyTavern.
 
-Nothing here is ready to use yet.
+**Not in use yet.** No project calls these, and none of it has run on GitHub.
+
+| Workflow | What it does |
+|---|---|
+| `start.yml` | Checks who started it, the approval setup and that CI passed. Works out the version and commits it to `refs/cut/<run id>` |
+| `build.yml` | Tests, builds, packs and checks that commit on each system |
+| `finish.yml` | Checks the files, waits for the approval, then tags and publishes them |
+| `merge-up.yml` | Brings release branches and released tags to `main` with a pull request |
+| `ci.yml` | Tests this repository |
+
+## Set up a project
+
+The project keeps:
+
+- `.github/workflows/release.yml` and `merge-up.yml`, from [examples](examples). Both name the same full commit of this repository. Dependabot updates them together if its `github-actions` updates are in one group.
+- `.github/release.json`, see below.
+- `scripts/package.sh TAG`: builds and packs. The last line it prints is the archive, a `.zip` or `.tar.gz`.
+- `scripts/check-archive.sh ARCHIVE VERSION FOLDER`: tests the archive, already unpacked in `FOLDER`.
+- `scripts/setup-build.sh`: installs system packages. Optional.
+- `rust-toolchain.toml`, with a pinned version.
+- `CHANGELOG.md` with a `## [Unreleased]` section. What is written there goes first in the next version's section.
+
+A `.releaserc` file is not needed: the settings are in `scripts/plan.mjs`.
+
+On GitHub it needs:
+
+- An environment named `release` with a required reviewer, no bypass for administrators, and only the branch `main`.
+- The release app with write access to contents, issues, pull requests and workflows, trust policies for the project's `release.yml` and `merge-up.yml` on `main`, and its client id in the variable `RELEASE_APP_CLIENT_ID`.
+- The rulesets in [rulesets](rulesets), applied by hand. They hold the AbyssinianSystems app's id, 6372144. RustyTavern has its own app.
+- A label named `merge-up`, and auto-merge and merge commits turned on.
+- The tag `v0.0.0` on the commit its first release starts from.
+
+### release.json
+
+Always read from `main`.
+
+| Key | |
+|---|---|
+| `title` | The project's name in the release's title |
+| `checks` | The CI checks that must have passed on the branch |
+| `files` | The archives a release ships, with `{tag}` for the tag. Each gets a `.sha256` file |
+| `cargo` | The folders of the Cargo workspaces that carry the version. The first one leads |
+| `npm` | The folders of npm packages that carry it too. Optional |
+| `reviewPaths` | More files to point out before the approval, beyond `.github`, `scripts` and the Cargo files. Optional |
+| `approvalNote` | A reminder on the run's page. Optional |
+| `mergeUpNote` | A sentence for the merge-up pull request. Optional |
+
+### Steps of its own
+
+A job that must pass before the approval, such as a container image, goes between `start` and `finish`, and `finish` names it in `needs`. A job for after publishing needs `finish` and `if: inputs.mode == 'release'`.
+
+## Rules
+
+- Only Rihoj merges here, and releases of this repository are tags only Rihoj creates.
+- No secrets, no environment and no release app in this repository.
+- `pull_request_target` is banned, and so is `cache-mode: write`. `start.yml` refuses a project that uses either.
+- Jobs that can write never run code from a project.
+- No project moves here before one real release has gone through its own workflows.
+
+## Work on it
+
+`npm ci --ignore-scripts && npm test` needs Node 26.13 or newer.
 
 ## License
 

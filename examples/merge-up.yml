@@ -1,0 +1,30 @@
+name: Merge up
+
+# Brings what lands on a release branch, and every released tag, to main. The
+# steps are in https://github.com/AbyssinianSystems/release-workflows, at the
+# commit named below. release.yml has to name the same one.
+
+on:
+  workflow_run:
+    # The names of the project's CI and release workflows.
+    workflows: [CI, Release]
+    types: [completed]
+  workflow_dispatch:
+
+# One at a time. A run that waits is replaced by a newer one, which sees the same.
+concurrency:
+  group: merge-up
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  merge-up:
+    permissions:
+      contents: read
+      checks: read
+      pull-requests: read
+      issues: write
+      id-token: write
+    uses: AbyssinianSystems/release-workflows/.github/workflows/merge-up.yml@0000000000000000000000000000000000000000 # v1.0.0

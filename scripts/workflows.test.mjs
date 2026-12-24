@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// What the workflows must keep doing, whatever else changes in them.
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { test } from "node:test";
+import { gateProblems } from "./check-gate.mjs";
+
+const root = new URL("../", import.meta.url);
+/** A workflow without its comments. */
+const read = (path) => readFileSync(new URL(path, root), "utf8").split("\n").filter((line) => !/^\s*#/.test(line)).join("\n");
+/** The jobs of a workflow as text, by name. */
+const jobs = (path) => {
+  const parts = read(path).split(/^jobs:$/m)[1].split(/^  ([\w-]+):$/m).slice(1);
+  return Object.fromEntries(parts.flatMap((part, i) => (i % 2 ? [] : [[part, parts[i + 1]]])));
+};
+const needs = (job) => (job.match(/^    needs: \[?([^\]\n]*)\]?$/m)?.[1] ?? "").split(", ").filter(Boolean);
+/** A job's permissions, without the comments behind them. */
+const permissions = (job) => (job.match(/^    permissions:\n((?:      .*\n)+)/m)?.[1] ?? "").split("\n").map((line) => line.replace(/ #.*/, "").trim()).filter(Boolean).sort();
+const folder = ".github/workflows/";
+const shared = ["start.yml", "build.yml", "finish.yml", "merge-up.yml"];
+const [start, build, finish, mergeUp] = shared.map((name) => jobs(folder + name));
+const caller = jobs("examples/release.yml");
+const all = [...readdirSync(new URL(folder, root)).map((name) => folder + name), "examples/release.yml", "examples/merge-up.yml"];
+
+test("publishing needs an environment that the maintainer has to approve, from main only", () => {
+  const rule = { type: "required_reviewers", reviewers: [{ type: "User", reviewer: { login: "owner" } }] };
+  const env = {
+    protection_rules: [{ type: "branch_policy" }, rule],
+    can_admins_bypass: false,
+    deployment_branch_policy: { protected_branches: false, custom_branch_policies: true },
+  };
+  const main = [{ name: "main", type: "branch" }];
+  assert.deepEqual(gateProblems(env, main), []);
+  for (const none of [undefined, {}, { ...env, protection_rules: [{ type: "branch_policy" }] }, { ...env, protection_rules: [{ ...rule, reviewers: [] }] }]) {
+    assert.match(gateProblems(none, main)[0], /no required reviewer/);
+  }
+  assert.match(gateProblems({ ...env, can_admins_bypass: true }, main)[0], /Administrators can skip/);
+  assert.match(gateProblems({ ...env, deployment_branch_policy: null }, main)[0], /limited to the branch main/);
+  for (const policies of [[], [...main, { name: "release/*", type: "branch" }], [{ name: "main", type: "tag" }], [{ name: "*", type: "branch" }]]) {
+    assert.match(gateProblems(env, policies)[0], /limited to the branch main/);
+  }
+});
+
+test("a release starts by hand only, and only for the maintainer", () => {
+  assert.equal(read("examples/release.yml").match(/^  (push|pull_request|schedule|workflow_call|workflow_run|issues):/gm), null);
+  for (const name of shared) assert.match(read(folder + name), /^on:\n  workflow_call:/m, name);
+  const first = (job) => job.split(/^      - /m)[1];
+  assert.match(first(start.plan), /triggering_actor[^]*== Rihoj/);
+  assert.match(first(finish.publish), /triggering_actor[^]*== Rihoj/);
+});
+
+test("nothing is tagged or published without the approval", () => {
+  assert.match(finish.approve, /^    environment: release$/m);
+  assert.deepEqual(needs(finish.approve), ["ready"]);
+  assert.ok(needs(finish.publish).includes("approve"));
+  // A status function in `if` would run the job without the approval.
+  for (const [name, job] of Object.entries(finish)) assert.doesNotMatch(job, /^    if:/m, name);
+  assert.doesNotMatch(caller.finish, /^    if:/m);
+  assert.deepEqual(needs(caller.finish), Object.keys(caller).filter((name) => name !== "finish"));
+  // The app's token, which is what can tag, exists only after it.
+  for (const [name, job] of Object.entries({ ...start, ...build, ...finish })) if (name !== "publish") assert.doesNotMatch(job, /create-github-app-token/, name);
+});
+
+test("what is published is what was checked", () => {
+  assert.match(finish.ready, /check-run\.mjs/);
+  assert.match(finish.ready, /check-files\.mjs/);
+  const steps = finish.publish.split(/^      - /m);
+  const at = (text) => steps.findIndex((step) => step.includes(text));
+  assert.ok(at('== "$SUMS"') > 0 && at('== "$SUMS"') < at("create-github-app-token"));
+});
+
+test("a dry run changes nothing", () => {
+  const changing = finish.publish.split(/^      - /m).slice(1).filter((step) => /git\/refs|gh release/.test(step));
+  assert.equal(changing.length, 2);
+  for (const step of changing) assert.match(step, /^        if: inputs\.mode == 'release'$/m);
+});
+
+test("the tested commit is kept until the run succeeds, so that failed jobs can be re-run", () => {
+  assert.deepEqual(needs(finish.cleanup), ["publish"]);
+});
+
+test("each job gets only the access it needs", () => {
+  for (const name of shared) assert.match(read(folder + name), /^permissions: \{\}$/m, name);
+  assert.deepEqual(permissions(start.plan), ["contents: read", "pull-requests: read"]);
+  assert.deepEqual(permissions(build.build), ["contents: read"]);
+  assert.deepEqual(permissions(finish.ready), ["actions: read", "contents: read"]);
+  assert.deepEqual(permissions(finish.publish), ["id-token: write"]);
+  assert.deepEqual(permissions(finish.cleanup), ["contents: write"]);
+});
+
+test("the callers grant exactly what the called jobs ask for", () => {
+  const merged = (called) => {
+    const found = {};
+    for (const line of Object.values(called).flatMap(permissions)) {
+      const [scope, level] = line.split(": ");
+      if (found[scope] !== "write") found[scope] = level;
+    }
+    return Object.entries(found).map((pair) => pair.join(": ")).sort();
+  };
+  assert.deepEqual(permissions(caller.start), merged(start));
+  assert.deepEqual(permissions(caller.finish), merged(finish));
+  assert.deepEqual(permissions(jobs("examples/merge-up.yml")["merge-up"]), merged(mergeUp));
+  // These run the project's code with the workflow's `contents: read`.
+  for (const name of ["build", "build-mac"]) assert.deepEqual(permissions(caller[name]), [], name);
+  assert.match(read("examples/release.yml"), /^permissions:\n  contents: read\n\n/m);
+});
+
+test("only jobs that can do no harm run code that is not from here", () => {
+  for (const [name, job] of Object.entries({ ...start, ...finish, ...mergeUp })) {
+    if (name !== "plan") assert.doesNotMatch(job, /npm |plan\.mjs|semantic-release|setup-node|cargo |package\.sh/, name);
+  }
+});
+
+test("the scripts come from the same commit as the workflow", () => {
+  for (const name of shared) {
+    for (const step of read(folder + name).split(/^      - /m).filter((s) => s.includes("actions/checkout@"))) {
+      assert.match(step, /repository: \$\{\{ job\.workflow_repository \}\}\n\s+ref: \$\{\{ job\.workflow_sha \}\}\n\s+path: shared\n\s+persist-credentials: false/, name);
+    }
+  }
+});
+
+test("only a dry run saves the cache, and the version commit is tested", () => {
+  assert.match(build.build, /save-if: \$\{\{ inputs\.mode == 'dry-run' \}\}/);
+  assert.match(build.build, /fetch\.sh commit "\$SHA" project/);
+  assert.match(build.build, /- run: cargo test --workspace --locked$/m);
+  assert.doesNotMatch(build.build, /continue-on-error/);
+  for (const path of all.filter((p) => !p.endsWith("/build.yml"))) assert.doesNotMatch(read(path), /cache:|actions\/cache|rust-cache/, path);
+});
+
+test("macOS comes after everything cheaper", () => {
+  assert.doesNotMatch(caller.build, /macos/);
+  assert.match(caller["build-mac"], /macos/);
+  assert.ok(needs(caller["build-mac"]).includes("build"));
+});
+
+test("no workflow runs with secrets on behalf of a pull request, or takes all of them", () => {
+  for (const path of all) assert.doesNotMatch(read(path), /pull_request_target|secrets: inherit|cache-mode/, path);
+});
+
+test("inputs and event values reach a script only through env", () => {
+  for (const path of all) {
+    for (const [, body] of read(path).matchAll(/^ +(?:- )?run: \|\n((?: {10,}.*\n|\n)+)/gm)) assert.doesNotMatch(body, /\$\{\{/, path);
+    assert.doesNotMatch(read(path), /^ +(?:- )?run: [^|>\n].*\$\{\{/m, path);
+  }
+});
+
+test("every action is pinned to a full commit", () => {
+  for (const path of all) {
+    for (const [, ref] of read(path).matchAll(/uses: \S+@(\S+)/g)) assert.match(ref, /^[0-9a-f]{40}$/, path);
+  }
+});
+
+test("merging up ignores forks", () => {
+  const job = mergeUp["merge-up"];
+  assert.match(job, /workflow_run\.head_repository\.full_name == github\.repository/);
+  assert.match(job, /github\.ref == 'refs\/heads\/main'/);
+  // A name from the event is text a contributor can choose.
+  assert.doesNotMatch(job.split(/^    steps:$/m)[1], /github\.event\./);
+});
+
+test("the locks let the release app pass, and only it may tag", () => {
+  const who = (name) => (JSON.parse(readFileSync(new URL(`rulesets/${name}.json`, root), "utf8")).bypass_actors ?? []).map((actor) => actor.actor_type);
+  assert.deepEqual(who("lock-version-tags"), ["Integration"]);
+  assert.deepEqual(who("lock-branches"), ["OrganizationAdmin", "Integration"]);
+  for (const name of ["no-force-push", "version-tags"]) assert.deepEqual(who(name), [], name);
+});
