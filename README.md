@@ -2,7 +2,7 @@
 
 Shared GitHub Actions workflows that build, approve, tag and publish releases for AbyssinianSystems projects and RustyTavern.
 
-**Not in use yet.** No project calls these, and none of it has run on GitHub.
+**Not in use yet.** Only a [test project](https://github.com/AbyssinianSystems/fantastic-rotary-phone) calls these.
 
 | Workflow | What it does |
 |---|---|
@@ -29,7 +29,7 @@ A `.releaserc` file is not needed: the settings are in `scripts/plan.mjs`.
 On GitHub it needs:
 
 - An environment named `release` with a required reviewer, no bypass for administrators, and only the branch `main`.
-- The release app with write access to contents, issues, pull requests and workflows, trust policies for the project's `release.yml` and `merge-up.yml` on `main`, and its client id in the variable `RELEASE_APP_CLIENT_ID`.
+- The release app with write access to contents, issues, pull requests and workflows, trust policies for the project's `release.yml` (event `workflow_dispatch`) and `merge-up.yml` (event `workflow_run`) on `main`, and its client id in the variable `RELEASE_APP_CLIENT_ID`.
 - The rulesets in [rulesets](rulesets), applied by hand. They hold the AbyssinianSystems app's id, 6372144. RustyTavern has its own app.
 - A label named `merge-up`, and auto-merge and merge commits turned on.
 - The tag `v0.0.0` on the commit its first release starts from.

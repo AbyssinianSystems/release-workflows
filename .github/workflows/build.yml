@@ -73,7 +73,7 @@ jobs:
       - name: System packages
         run: if [[ -f scripts/setup-build.sh ]]; then bash scripts/setup-build.sh; fi
       - name: Rust, from rust-toolchain.toml
-        run: rustup show active-toolchain || rustup toolchain install
+        run: rustup toolchain install
       # Compiled dependencies, never the project's own crates. A dry run saves
       # them and a release only reads them. Pull requests cannot write what a
       # run on main reads.
