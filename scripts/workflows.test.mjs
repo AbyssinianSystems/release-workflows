@@ -111,6 +111,13 @@ test("only jobs that can do no harm run code that is not from here", () => {
   }
 });
 
+test("the check-project action runs this repository's script on the project", () => {
+  const action = read("check-project/action.yml");
+  assert.match(action, /^  using: composite$/m);
+  assert.match(action, /node "\$GITHUB_ACTION_PATH\/\.\.\/scripts\/check-project\.mjs" "\$PROJECT"$/m);
+  assert.doesNotMatch(action, /continue-on-error|run: .*\$\{\{/);
+});
+
 test("the scripts come from the same commit as the workflow", () => {
   for (const name of shared) {
     for (const step of read(folder + name).split(/^      - /m).filter((s) => s.includes("actions/checkout@"))) {
