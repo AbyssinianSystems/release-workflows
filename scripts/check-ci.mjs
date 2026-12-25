@@ -12,11 +12,16 @@ import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { readConfig } from "./config.mjs";
 
-/** Why `runs`, the check runs of a commit, do not show that every check in `checks` passed. */
-export function ciProblems(checks, runs) {
+/**
+ * Why `runs`, the check runs of a commit, do not show that every check in
+ * `checks` passed. `pushes` are the check suites of its push runs. Only those
+ * count: a merge up starts at the release branch's own commit, and its pull
+ * request's CI tests that commit merged with main.
+ */
+export function ciProblems(checks, runs, pushes) {
   return checks.flatMap((name) => {
     const [last] = runs
-      .filter((run) => run.name === name && run.app?.slug === "github-actions")
+      .filter((run) => run.name === name && run.app?.slug === "github-actions" && pushes.includes(run.check_suite?.id))
       .sort((a, b) => b.started_at.localeCompare(a.started_at));
     if (!last) return [`CI has not run on this commit: there is no \`${name}\`.`];
     if (last.status !== "completed") return [`CI is still running on this commit: ${last.html_url}`];
@@ -26,9 +31,11 @@ export function ciProblems(checks, runs) {
 }
 
 function main([project, commit, mode]) {
-  const path = `repos/${process.env.GITHUB_REPOSITORY}/commits/${commit}/check-runs?per_page=100`;
-  const pages = JSON.parse(execFileSync("gh", ["api", "--paginate", "--slurp", path], { encoding: "utf8", maxBuffer: 64 << 20 }));
-  const found = ciProblems(readConfig(project).checks, pages.flatMap((page) => page.check_runs));
+  const pages = (path) =>
+    JSON.parse(execFileSync("gh", ["api", "--paginate", "--slurp", `repos/${process.env.GITHUB_REPOSITORY}/${path}`], { encoding: "utf8", maxBuffer: 64 << 20 }));
+  const runs = pages(`commits/${commit}/check-runs?per_page=100`).flatMap((page) => page.check_runs);
+  const pushes = pages(`actions/runs?head_sha=${commit}&event=push&per_page=100`).flatMap((page) => page.workflow_runs.map((run) => run.check_suite_id));
+  const found = ciProblems(readConfig(project).checks, runs, pushes);
   for (const problem of found) console.log(`::${mode === "release" ? "error" : "warning"}::${problem}`);
   if (!found.length) console.log("ok");
   else if (mode === "release") process.exit(1);
