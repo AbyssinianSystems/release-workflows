@@ -1,0 +1,74 @@
+name: Release
+
+# Run by hand, always on main, with the release branch in the `branch` field.
+# Only Rihoj starts and approves it. The steps are in
+# https://github.com/AbyssinianSystems/release-workflows, at the commit named
+# below. merge-up.yml has to name the same one.
+#
+# The release app trusts this file and merge-up.yml, on main only.
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: The branch to release, such as release/0.2
+        type: string
+        required: true
+      mode:
+        description: release publishes after your approval; dry-run does the same but tags and publishes nothing; version-only prints the version and its notes
+        type: choice
+        options: [dry-run, release, version-only]
+        default: dry-run
+
+# The other modes never wait for a release or hold one up.
+concurrency:
+  group: release-${{ inputs.mode == 'release' && 'release' || github.run_id }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  start:
+    permissions:
+      contents: write
+      actions: read
+      checks: read
+      pull-requests: read
+    uses: AbyssinianSystems/release-workflows/.github/workflows/start.yml@0000000000000000000000000000000000000000 # v1.0.0
+    with:
+      branch: ${{ inputs.branch }}
+      mode: ${{ inputs.mode }}
+
+  build:
+    needs: start
+    if: needs.start.outputs.sha != ''
+    uses: AbyssinianSystems/release-workflows/.github/workflows/build.yml@0000000000000000000000000000000000000000 # v1.0.0
+    with:
+      sha: ${{ needs.start.outputs.sha }}
+      tag: ${{ needs.start.outputs.tag }}
+      mode: ${{ inputs.mode }}
+      systems: '["ubuntu-24.04", "windows-latest"]'
+
+  # Only when the cheaper runners passed. Leave it out if there is no Mac build.
+  build-mac:
+    needs: [start, build]
+    uses: AbyssinianSystems/release-workflows/.github/workflows/build.yml@0000000000000000000000000000000000000000 # v1.0.0
+    with:
+      sha: ${{ needs.start.outputs.sha }}
+      tag: ${{ needs.start.outputs.tag }}
+      mode: ${{ inputs.mode }}
+      systems: '["macos-latest"]'
+
+  # It has to name every job that must pass before the approval.
+  finish:
+    needs: [start, build, build-mac]
+    permissions:
+      contents: write
+      actions: read
+      id-token: write
+    uses: AbyssinianSystems/release-workflows/.github/workflows/finish.yml@0000000000000000000000000000000000000000 # v1.0.0
+    with:
+      sha: ${{ needs.start.outputs.sha }}
+      tag: ${{ needs.start.outputs.tag }}
+      mode: ${{ inputs.mode }}

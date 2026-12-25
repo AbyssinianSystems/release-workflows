@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Runs plan.mjs and cut.mjs one after the other, with the real semantic-release
+// and a stand-in for `gh`.
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const skip = process.platform === "win32" && "the stand-in for gh is a script";
+
+/** Releases `branch`, made from v0.1.0 with `commits` on it. */
+function release(t, { commits, branch = "release/0.2", mode = "release", format = "sha1", from = "0.1.0", files = {} }) {
+  const dir = mkdtempSync(join(tmpdir(), "release-plan-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const [tree, origin, bin, plan] = ["tree", "origin.git", "bin", "plan"].map((name) => join(dir, name));
+  mkdirSync(bin);
+  writeFileSync(join(bin, "gh"), `#!/bin/sh\necho '{"body":"Closes #40","user":{"login":"Rihoj"}}'\n`, { mode: 0o755 });
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GIT_|GITHUB_|CI$)/.test(k)));
+  for (const who of ["AUTHOR", "COMMITTER"]) Object.assign(env, { [`GIT_${who}_NAME`]: "t", [`GIT_${who}_EMAIL`]: "t@example.com" });
+  Object.assign(env, {
+    PATH: `${bin}${delimiter}${env.PATH}`, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "commit.gpgsign", GIT_CONFIG_VALUE_0: "false",
+    GITHUB_ACTIONS: "true", GITHUB_REPOSITORY: "o/r", GITHUB_RUN_ID: "1", PUSH_URL: origin, GITHUB_OUTPUT: join(dir, "output"),
+    GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_REF: "refs/heads/main",
+  });
+  const git = (...args) => execFileSync("git", args, { cwd: tree, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  for (const args of [["--bare", origin], [tree]]) execFileSync("git", ["init", "-q", "-b", "main", `--object-format=${format}`, ...args], { env });
+  mkdirSync(join(tree, ".github"));
+  const write = (name, text) => writeFileSync(join(tree, name), text);
+  write(".github/release.json", JSON.stringify({ title: "App", checks: ["c"], cargo: ["."], files: ["app-{tag}.zip"] }));
+  write("Cargo.toml", `[workspace.package]\nversion = "${from}"\n`);
+  write("Cargo.lock", `[[package]]\nname = "app"\nversion = "${from}"\n`);
+  write("CHANGELOG.md", "# Changelog\n\n## [Unreleased]\n\nBack up first.\n");
+  for (const [name, text] of Object.entries(files)) write(name, text);
+  git("add", ".");
+  git("commit", "-q", "-m", `chore(release): ${from}`);
+  git("tag", `v${from}`);
+  git("checkout", "-q", "-B", branch);
+  for (const message of commits) git("commit", "-q", "--allow-empty", "-m", message);
+  const run = (name, ...args) => {
+    const { status, stdout, stderr } = spawnSync(process.execPath, [fileURLToPath(new URL(name, import.meta.url)), tree, tree, branch, mode, ...args], { env, encoding: "utf8" });
+    return { status, out: stdout + stderr };
+  };
+  const planned = run("plan.mjs", plan);
+  if (planned.status || !existsSync(plan)) return { planned };
+  return { planned, notes: readFileSync(join(plan, "notes.md"), "utf8"), cut: run("cut.mjs", plan), git, show: (name) => git("show", `HEAD:${name}`), origin };
+}
+
+test("a feature makes the next minor version, with its notes in the changelog", { skip }, (t) => {
+  for (const format of ["sha1", "sha256"]) {
+    const { planned, notes, cut, git, show, origin } = release(t, { commits: ["feat: a (#2)", "fix: b (#3)"], format });
+    assert.equal(planned.status, 0, planned.out);
+    assert.match(planned.out, /Issues named by its pull requests: #40/);
+    assert.match(notes, /### Features[^]*\* a .*https:\/\/github\.com\/o\/r\/[^]*### Bug Fixes[^]*\* b/);
+    assert.equal(cut.status, 0, cut.out);
+    assert.match(show("CHANGELOG.md"), /## \[Unreleased\]\n\n## \[0\.2\.0\] - [\d-]+\n\nBack up first\.\n\n### Features/);
+    assert.match(show("Cargo.toml"), /version = "0\.2\.0"/);
+    assert.equal(git("ls-remote", origin), `${git("rev-parse", "HEAD")}\trefs/cut/1`, "nothing else is pushed");
+    assert.equal(git("tag", "--list"), "v0.1.0", "nothing is tagged");
+  }
+});
+
+test("a breaking change stays below 1.0, and counts as major after it", { skip }, (t) => {
+  const before = release(t, { commits: ["feat!: a (#2)"] });
+  assert.match(before.planned.out, /v0\.2\.0 from/);
+  const after = release(t, { commits: ["feat!: a (#2)"], from: "1.4.0", branch: "release/2.0" });
+  assert.match(after.planned.out, /v2\.0\.0 from/);
+});
+
+test("a version of another branch is refused, and so is nothing to release", { skip }, (t) => {
+  const patch = release(t, { commits: ["fix: a (#2)"] });
+  assert.equal(patch.planned.status, 1);
+  assert.match(patch.planned.out, /make this v0\.1\.1, which does not belong to release\/0\.2/);
+  const nothing = release(t, { commits: ["docs: a (#2)"] });
+  assert.equal(nothing.planned.status, 1);
+  assert.match(nothing.planned.out, /Nothing to release/);
+});
+
+test("a dry run on main goes on with the next patch number", { skip }, (t) => {
+  const { planned, cut, show } = release(t, { commits: ["docs: a (#2)"], branch: "main", mode: "dry-run" });
+  assert.equal(planned.status, 0, planned.out);
+  assert.equal(cut.status, 0, cut.out);
+  assert.match(show("Cargo.toml"), /version = "0\.1\.1"/);
+});
+
+test("the branch's own config does not change the version", { skip }, (t) => {
+  const own = JSON.stringify({ tagFormat: "x${version}", branches: ["other"], plugins: [["@semantic-release/commit-analyzer", { releaseRules: [{ type: "feat", release: "major" }] }]] });
+  const { planned } = release(t, { commits: ["feat: a (#2)"], files: { ".releaserc.json": own } });
+  assert.match(planned.out, /v0\.2\.0 from/);
+});

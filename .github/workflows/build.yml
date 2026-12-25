@@ -1,0 +1,129 @@
+name: Build and test
+
+# Tests one commit of a project, builds and packs it, and checks the packed
+# files, on each of the systems. It runs the project's code, so it can only
+# read. The project brings these scripts, all run from its root with bash:
+#
+#   scripts/setup-build.sh      installs system packages. Optional
+#   scripts/package.sh TAG      builds and packs. The last line it prints is
+#                               the archive, a .zip or .tar.gz
+#   scripts/check-archive.sh ARCHIVE VERSION FOLDER
+#                               tests the archive, which is unpacked in FOLDER
+#
+# Call it a second time for macOS, after everything cheaper has passed.
+
+on:
+  workflow_call:
+    inputs:
+      sha:
+        description: The commit to build
+        type: string
+        required: true
+      tag:
+        description: The version in the archive's name, such as v0.2.0
+        type: string
+        required: true
+      mode:
+        description: The release's mode. Only a dry run saves the build cache
+        type: string
+        required: true
+      systems:
+        description: The runners to build on, as a JSON list
+        type: string
+        required: true
+      glibc:
+        description: The newest glibc a Linux program may need, such as 2.39. Empty checks nothing
+        type: string
+        default: ''
+      cache-workspaces:
+        description: What to cache, one `folder -> target folder` per line. The project is in the folder `project`
+        type: string
+        default: project
+
+permissions: {}
+
+jobs:
+  build:
+    name: build (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.systems) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+        working-directory: project
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: shared
+          persist-credentials: false
+      - name: Check out the project
+        working-directory: .
+        env:
+          TOKEN: ${{ github.token }}
+          SHA: ${{ inputs.sha }}
+        run: shared/scripts/fetch.sh commit "$SHA" project
+      - name: System packages
+        run: if [[ -f scripts/setup-build.sh ]]; then bash scripts/setup-build.sh; fi
+      - name: Rust, from rust-toolchain.toml
+        run: rustup toolchain install
+      # Compiled dependencies, never the project's own crates. A dry run saves
+      # them and a release only reads them. Pull requests cannot write what a
+      # run on main reads.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: release-${{ matrix.os }}
+          save-if: ${{ inputs.mode == 'dry-run' }}
+          workspaces: ${{ inputs.cache-workspaces }}
+      # Formatting and clippy are not repeated: start.yml sees that CI passed.
+      - run: cargo test --workspace --locked
+      - name: Build and pack
+        id: package
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          archive="$(bash scripts/package.sh "$TAG" | tail -n 1)"
+          [[ -s "$archive" ]] || { echo "::error::scripts/package.sh has to print the archive's path last, not '$archive'."; exit 1; }
+          cd "$(dirname "$archive")"
+          name="$(basename "$archive")"
+          # macOS has no sha256sum. Git Bash marks a binary file with a star.
+          if command -v sha256sum >/dev/null; then sum="$(sha256sum "$name")"; else sum="$(shasum -a 256 "$name")"; fi
+          printf '%s  %s\n' "${sum%% *}" "$name" >"$name.sha256"
+          echo "archive=$archive" >>"$GITHUB_OUTPUT"
+      # From here on only the unpacked archive is used, as a user would get it.
+      - name: Unpack
+        env:
+          ARCHIVE: ${{ steps.package.outputs.archive }}
+        run: |
+          mkdir "$RUNNER_TEMP/unpacked"
+          case "$ARCHIVE" in
+            # Windows' own tar reads zip files. Git Bash has no unzip.
+            *.zip) /c/Windows/System32/tar.exe -xf "$ARCHIVE" -C "$RUNNER_TEMP/unpacked" ;;
+            *) tar xzf "$ARCHIVE" -C "$RUNNER_TEMP/unpacked" ;;
+          esac
+      - name: Oldest Linux it runs on
+        if: runner.os == 'Linux' && inputs.glibc != ''
+        env:
+          GLIBC: ${{ inputs.glibc }}
+        run: ../shared/scripts/check-glibc.sh "$RUNNER_TEMP/unpacked" "$GLIBC"
+      - name: Check the archive
+        env:
+          ARCHIVE: ${{ steps.package.outputs.archive }}
+          TAG: ${{ inputs.tag }}
+        run: bash scripts/check-archive.sh "$ARCHIVE" "${TAG#v}" "$RUNNER_TEMP/unpacked"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files-${{ matrix.os }}
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 90
+          path: |
+            project/${{ steps.package.outputs.archive }}
+            project/${{ steps.package.outputs.archive }}.sha256
