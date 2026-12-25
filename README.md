@@ -12,11 +12,18 @@ Shared GitHub Actions workflows that build, approve, tag and publish releases fo
 | `merge-up.yml` | Brings release branches and released tags to `main` with a pull request |
 | `ci.yml` | Tests this repository |
 
+[check-project](check-project/action.yml) is an action for a project's own CI: it checks how the project uses all this.
+
 ## Set up a project
 
 The project keeps:
 
 - `.github/workflows/release.yml` and `merge-up.yml`, from [examples](examples). Both name the same full commit of this repository. Dependabot updates them together if its `github-actions` updates are in one group.
+- A step in the CI job that is required, after the checkout. It fails when the files name different commits, or use something that is banned:
+
+  ```yaml
+  - uses: AbyssinianSystems/release-workflows/check-project@<the same commit> # v1.1.0
+  ```
 - `.github/release.json`, see below.
 - `scripts/package.sh TAG`: builds and packs. The last line it prints is the archive, a `.zip` or `.tar.gz`.
 - `scripts/check-archive.sh ARCHIVE VERSION FOLDER`: tests the archive, already unpacked in `FOLDER`.
@@ -57,9 +64,8 @@ A job that must pass before the approval, such as a container image, goes betwee
 
 - Only Rihoj merges here, and releases of this repository are tags only Rihoj creates.
 - No secrets, no environment and no release app in this repository.
-- `pull_request_target` is banned, and so is `cache-mode: write`. `start.yml` refuses a project that uses either.
+- `pull_request_target` is banned, and so is `cache-mode: write`. The `check-project` action and `start.yml` refuse a project that uses either.
 - Jobs that can write never run code from a project.
-- No project moves here before one real release has gone through its own workflows.
 
 ## Work on it
 

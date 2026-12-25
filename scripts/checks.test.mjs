@@ -75,6 +75,29 @@ test("a project that mixes commits or opens its cache is refused", () => {
   for (const mode of ["write", "write-only", '"write"']) assert.match(projectProblems({ "x.yml": `  cache-mode: ${mode}\n` }, a).join(), /cache-mode/, mode);
 });
 
+test("in a project's CI the files have to agree, and problems fail it", (t) => {
+  const [a, b] = ["a".repeat(40), "b".repeat(40)];
+  const uses = (what, ref) => `uses: AbyssinianSystems/release-workflows/${what}@${ref} # v1.1.0\n`;
+  const release = uses(".github/workflows/start.yml", a);
+  assert.deepEqual(projectProblems({ "release.yml": release, "ci.yml": `      - ${uses("check-project", a)}` }), []);
+  assert.match(projectProblems({ "ci.yml": `      - ${uses("check-project", b)}`, "release.yml": release }).join(), /release\.yml uses release-workflows at a+, and another line at b+/);
+  assert.match(projectProblems({ "ci.yml": uses("check-project", "v1.1.0"), "merge-up.yml": uses("check-project", "v1.1.0") }).join(), /ci\.yml .* not a full commit.*merge-up\.yml .* not a full commit/);
+  assert.match(projectProblems({ "ci.yml": "on: push\n" }).join(), /No workflow uses/);
+
+  const dir = temp(t);
+  const run = (...args) => spawnSync(process.execPath, [here("check-project.mjs"), dir, ...args], { encoding: "utf8" });
+  assert.equal(run().status, 1, "nothing is checked out");
+  mkdirSync(join(dir, ".github/workflows"), { recursive: true });
+  const write = (text) => writeFileSync(join(dir, ".github/workflows/release.yml"), text);
+  write(release);
+  assert.deepEqual([run().status, run().stdout], [0, "ok\n"]);
+  write(`${release}cache-mode: write\n`);
+  assert.equal(run().status, 1);
+  assert.match(run().stdout, /^::error::release\.yml sets `cache-mode`/);
+  // Before a release, problems stop only the release itself.
+  assert.deepEqual([run(a, "dry-run").status, run(a, "release").status], [0, 1]);
+});
+
 test("a program that needs a newer glibc is refused", { skip: process.platform !== "linux" }, (t) => {
   const dir = temp(t);
   const check = (limit) => spawnSync("bash", [here("check-glibc.sh"), dir, limit], { encoding: "utf8" });
