@@ -39,6 +39,10 @@ on:
         description: What to cache, one `folder -> target folder` per line. The project is in the folder `project`
         type: string
         default: project
+      timeout-minutes:
+        description: How long one system may take. GitHub itself stops a job after 360
+        type: number
+        default: 90
 
 permissions: {}
 
@@ -50,7 +54,7 @@ jobs:
       matrix:
         os: ${{ fromJSON(inputs.systems) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
       contents: read
     defaults:
