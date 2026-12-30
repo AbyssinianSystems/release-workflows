@@ -29,7 +29,7 @@ The project keeps:
 - `scripts/check-archive.sh ARCHIVE VERSION FOLDER`: tests the archive, already unpacked in `FOLDER`.
 - `scripts/setup-build.sh`: installs system packages. Optional.
 - `rust-toolchain.toml`, with a pinned version.
-- `CHANGELOG.md` with a `## [Unreleased]` section. What is written there goes first in the next version's section.
+- `CHANGELOG.md` with a `## [Unreleased]` section. What is written there goes first in the next version's section. The entries from the pull request titles follow, by type and then by scope.
 
 A `.releaserc` file is not needed: the settings are in `scripts/plan.mjs`.
 

@@ -62,6 +62,53 @@ test("a feature makes the next minor version, with its notes in the changelog", 
   }
 });
 
+test("the notes group entries by scope under each type", { skip }, (t) => {
+  const { planned, notes, show } = release(t, {
+    commits: [
+      "feat(world-info): search (#2)", "feat(memory): books (#3)", "feat: no scope (#4)", "feat(Memory): arcs (#5)", "fix(ui): button (#6)",
+      "feat(api)!: drop v1 (#7)", "fix!: new folder (#8)\n\nBREAKING CHANGE: move your data", "docs(memory): not listed (#9)",
+    ],
+  });
+  assert.equal(planned.status, 0, planned.out);
+  const expected = `### ⚠ BREAKING CHANGES
+
+* move your data
+
+#### API
+
+* drop v1 (#7)
+
+### Features
+
+* no scope (#4)
+
+#### API
+
+* drop v1 (#7)
+
+#### Memory
+
+* arcs (#5)
+* books (#3)
+
+#### World info
+
+* search (#2)
+
+### Bug Fixes
+
+* new folder (#8)
+
+#### UI
+
+* button (#6)
+`;
+  // Without the links, which the test above covers.
+  const plain = (text) => text.replace(/ \(\[[0-9a-f]{7}\]\([^)]*\)\)/g, "").replace(/\[(#\d+)\]\([^)]*\)/g, "$1");
+  assert.equal(plain(notes).replace(/^## .*\n\n/, ""), expected);
+  assert.ok(plain(show("CHANGELOG.md")).endsWith(`Back up first.\n\n${expected.trim()}`), "the changelog has the same text");
+});
+
 test("a breaking change stays below 1.0, and counts as major after it", { skip }, (t) => {
   const before = release(t, { commits: ["feat!: a (#2)"] });
   assert.match(before.planned.out, /v0\.2\.0 from/);
