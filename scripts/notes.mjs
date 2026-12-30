@@ -6,12 +6,12 @@ import { generateNotes as writeNotes } from "@semantic-release/release-notes-gen
 import { ownCommits } from "./cut-steps.mjs";
 
 // Scopes that are not written like a word.
-const SPELLED = { api: "API", ci: "CI", cli: "CLI", e2e: "E2E", jsonl: "JSONL", ui: "UI" };
+const SPELLED = new Map(["API", "CI", "CLI", "E2E", "JSONL", "UI"].map((word) => [word.toLowerCase(), word]));
 
 /** The header of a scope: `world-info` is World info. */
-export function scopeTitle(scope) {
+function scopeTitle(scope) {
   const words = scope.replaceAll("-", " ");
-  return SPELLED[scope.toLowerCase()] ?? words.charAt(0).toUpperCase() + words.slice(1);
+  return SPELLED.get(scope.toLowerCase()) ?? words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 /** The entries under one type: first those without a scope, then a header per scope, by name. */

@@ -106,7 +106,7 @@ test("the notes group entries by scope under each type", { skip }, (t) => {
   // Without the links, which the test above covers.
   const plain = (text) => text.replace(/ \(\[[0-9a-f]{7}\]\([^)]*\)\)/g, "").replace(/\[(#\d+)\]\([^)]*\)/g, "$1");
   assert.equal(plain(notes).replace(/^## .*\n\n/, ""), expected);
-  assert.ok(plain(show("CHANGELOG.md")).endsWith(`Back up first.\n\n${expected}`), "the changelog has the same text");
+  assert.ok(plain(show("CHANGELOG.md")).endsWith(`Back up first.\n\n${expected.trim()}`), "the changelog has the same text");
 });
 
 test("a breaking change stays below 1.0, and counts as major after it", { skip }, (t) => {
