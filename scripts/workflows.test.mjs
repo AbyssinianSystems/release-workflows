@@ -49,6 +49,12 @@ test("a release starts by hand only, and only for the maintainer", () => {
   assert.match(first(finish.publish), /triggering_actor[^]*== Rihoj/);
 });
 
+test("only main and release branches can be named", () => {
+  const pattern = new RegExp(read(`${folder}start.yml`).match(/"\$BRANCH" =~ (\S+) \]\]/)[1]);
+  for (const branch of ["main", "release/0.5", "release/0.10", "release/0.5.1", "release/1.0.12"]) assert.match(branch, pattern);
+  for (const branch of ["release/0.5.0", "release/0.5.01", "release/0.5.1.1", "release/v0.5.1", "release/0.5.1-rc", "feat/x", "release/0.5 x"]) assert.doesNotMatch(branch, pattern);
+});
+
 test("nothing is tagged or published without the approval", () => {
   assert.match(finish.approve, /^    environment: release$/m);
   assert.deepEqual(needs(finish.approve), ["ready"]);

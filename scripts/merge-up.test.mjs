@@ -207,6 +207,43 @@ test("a patch goes through the next release branch, and from there to main", (t)
   assert.deepEqual(plan(r.git), [{ version: "0.5", target: "main", missing: ["refs/remotes/origin/release/0.5"] }]);
 });
 
+test("a patch branch goes up as part of its version, next to the finished branch it came after", { skip }, (t) => {
+  const r = repo(t);
+  // release/0.4 stays where 0.4.0 was made. Nobody deletes it.
+  r.git("push", "-q", "origin", "origin/main:refs/heads/release/0.4", "v0.4.0^{commit}:refs/heads/release/0.4.1");
+  r.git("fetch", "-q", "origin");
+  assert.deepEqual(plan(r.git), []);
+  const fix = r.land("release/0.4.1", "fix: urgent (#7)", undefined, "v0.4.0");
+  r.state({ bodies: { 7: "Closes #3" } });
+  let now = r.run();
+  assert.equal(now.status, 0, now.out);
+  assert.equal(now.pulls.length, 1);
+  assert.equal(now.pulls[0].head, "merge-up/0.4");
+  assert.equal(now.pulls[0].title, "chore: merge 0.4 into main");
+  assert.match(now.pulls[0].body, /`release\/0\.4\.1`[^]*Closes #3$/);
+  assert.ok(r.has("origin/merge-up/0.4", fix));
+
+  // The tag joins the same pull request, and one merge brings it all.
+  r.git("checkout", "-q", "--detach", "origin/release/0.4.1");
+  r.git("commit", "-q", "--allow-empty", "-m", "chore(release): 0.4.1");
+  r.tag("v0.4.1", "HEAD");
+  now = r.run();
+  assert.equal(now.pulls.length, 1);
+  assert.ok(r.has("origin/merge-up/0.4", "v0.4.1"));
+  r.merge("merge-up/0.4", "main");
+  assert.deepEqual(r.run().log, []);
+});
+
+test("a patch branch goes to the next version that is being finished, never to another patch branch", (t) => {
+  const r = repo(t);
+  r.git("push", "-q", "origin", "origin/main:refs/heads/release/0.5", "origin/main:refs/heads/release/0.5.1");
+  r.land("release/0.4.1", "fix: urgent (#7)", undefined, "v0.4.0");
+  assert.deepEqual(plan(r.git), [{ version: "0.4", target: "release/0.5", missing: ["refs/remotes/origin/release/0.4.1"] }]);
+  r.git("push", "-q", "origin", ":refs/heads/release/0.5");
+  r.git("fetch", "-q", "--prune", "origin");
+  assert.deepEqual(plan(r.git), [{ version: "0.4", target: "main", missing: ["refs/remotes/origin/release/0.4.1"] }]);
+});
+
 test("branches older than the last release, and other names, are left alone", (t) => {
   const r = repo(t);
   r.land("release/0.3", "fix: old");

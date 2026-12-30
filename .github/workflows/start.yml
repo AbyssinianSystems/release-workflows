@@ -11,7 +11,7 @@ on:
   workflow_call:
     inputs:
       branch:
-        description: The branch to release, such as release/0.2
+        description: The branch to release, such as release/0.2, or release/0.2.1 for a patch
         type: string
         required: true
       mode:
@@ -54,7 +54,7 @@ jobs:
           fail() { echo "::error::$1"; exit 1; }
           [[ "$STARTED_BY" == Rihoj && "$RUN_BY" == Rihoj ]] || fail "Only Rihoj can start or re-run this."
           [[ "$MODE" =~ ^(release|dry-run|version-only)$ ]] || fail "No such mode: '$MODE'."
-          [[ "$BRANCH" =~ ^(main|release/[0-9]+\.[0-9]+)$ ]] || fail "Name a release branch, such as release/0.2, or main for a dry run, not '$BRANCH'."
+          [[ "$BRANCH" =~ ^(main|release/[0-9]+\.[0-9]+(\.[1-9][0-9]*)?)$ ]] || fail "Name a release branch, such as release/0.2, release/0.2.1 for a patch, or main for a dry run, not '$BRANCH'."
           if [[ "$MODE" == release ]]; then
             [[ "$GITHUB_REF" == refs/heads/main ]] || fail "Run this workflow on main and name the branch to release in its branch field."
             [[ -n "$APP" ]] || fail "Only the release app can tag, and RELEASE_APP_CLIENT_ID is not set."

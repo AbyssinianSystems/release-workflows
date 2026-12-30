@@ -125,6 +125,19 @@ test("a version of another branch is refused, and so is nothing to release", { s
   assert.match(nothing.planned.out, /Nothing to release/);
 });
 
+test("a patch branch makes its own patch from fixes, and nothing else", { skip }, (t) => {
+  const { planned, cut, show } = release(t, { commits: ["fix: a (#2)"], branch: "release/0.1.1" });
+  assert.equal(planned.status, 0, planned.out);
+  assert.equal(cut.status, 0, cut.out);
+  assert.match(show("Cargo.toml"), /version = "0\.1\.1"/);
+  const feature = release(t, { commits: ["feat: a (#2)"], branch: "release/0.1.1" });
+  assert.equal(feature.planned.status, 1);
+  assert.match(feature.planned.out, /make this v0\.2\.0, which does not belong to release\/0\.1\.1/);
+  const skipped = release(t, { commits: ["fix: a (#2)"], branch: "release/0.1.2" });
+  assert.equal(skipped.planned.status, 1);
+  assert.match(skipped.planned.out, /next patch comes from release\/0\.1\.1/);
+});
+
 test("a dry run on main goes on with the next patch number", { skip }, (t) => {
   const { planned, cut, show } = release(t, { commits: ["docs: a (#2)"], branch: "main", mode: "dry-run" });
   assert.equal(planned.status, 0, planned.out);
