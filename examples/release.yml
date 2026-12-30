@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       branch:
-        description: The branch to release, such as release/0.2
+        description: The branch to release, such as release/0.2, or release/0.2.1 for a patch
         type: string
         required: true
       mode:

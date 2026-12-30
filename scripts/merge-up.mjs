@@ -7,7 +7,8 @@
 // For each version that has something its target lacks, there is one branch,
 // merge-up/<version>, with one pull request that merges itself with a merge
 // commit when it is green. The target is main, or the next release branch if
-// one is open: then the fix has to be in that release too.
+// one is open: then the fix has to be in that release too. A patch branch,
+// release/X.Y.Z, goes up as part of X.Y and is never a target.
 //
 // Conflicts are resolved by pushing to merge-up/<version>, so this script only
 // ever adds to that branch. It never pushes to main or to a release branch.
@@ -15,7 +16,7 @@ import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { readConfig } from "./config.mjs";
-import { isAncestor, lastTag } from "./cut-steps.mjs";
+import { isAncestor, lastTag, releaseBranch } from "./cut-steps.mjs";
 
 const lines = (text) => text.split("\n").filter(Boolean);
 const order = (a, b) => a.localeCompare(b, "en", { numeric: true });
@@ -24,20 +25,23 @@ const minor = (tag) => tag.match(/^v(\d+\.\d+)\./)?.[1];
 /**
  * What is missing where, oldest version first: `{ version, target, missing }`,
  * the last two as refs. Versions before the last released one are left out,
- * because they get no more fixes.
+ * because they get no more fixes. A version is X.Y: its release branch, its
+ * patch branches and its last tag go up together.
  */
 export function plan(git) {
   const tag = lastTag(git);
   const released = tag && minor(tag);
   const branches = lines(git("for-each-ref", "--format=%(refname:lstrip=3)", "refs/remotes/origin/release/"))
-    .map((name) => name.match(/^release\/(\d+\.\d+)$/)?.[1])
-    .filter((version) => version && (!released || order(version, released) >= 0));
-  return [...new Set([...branches, ...(released ? [released] : [])])].sort(order).flatMap((version) => {
-    const next = branches.filter((other) => order(other, version) > 0).sort(order)[0];
+    .map((name) => ({ name, ...releaseBranch(name) }))
+    .filter(({ minor: version }) => version && (!released || order(version, released) >= 0))
+    .sort((a, b) => order(a.name, b.name));
+  const finishing = branches.filter(({ patch }) => !patch).map((branch) => branch.minor);
+  return [...new Set([...branches.map((branch) => branch.minor), ...(released ? [released] : [])])].sort(order).flatMap((version) => {
+    const next = finishing.filter((other) => order(other, version) > 0).sort(order)[0];
     const target = next ? `release/${next}` : "main";
     const sources = [
       ...(version === released ? [`refs/tags/${tag}`] : []),
-      ...(branches.includes(version) ? [`refs/remotes/origin/release/${version}`] : []),
+      ...branches.filter((branch) => branch.minor === version).map(({ name }) => `refs/remotes/origin/${name}`),
     ];
     const missing = sources.filter((source) => !isAncestor(git, source, `origin/${target}`));
     return missing.length ? [{ version, target, missing }] : [];

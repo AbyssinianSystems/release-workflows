@@ -19,27 +19,51 @@ export const isAncestor = (git, a, b) => {
 export const lastTag = (git) => lines(git("tag", "--list", "v*", "--sort=-v:refname"))[0];
 
 /**
+ * What a release branch is for: `{ minor, patch }`. release/0.5 finishes 0.5.0
+ * and has no `patch`. release/0.5.1 is made from the tag v0.5.0 and makes that
+ * one patch. Undefined for any other name.
+ */
+export function releaseBranch(name) {
+  const [, minor, patch] = name.match(/^release\/(\d+\.\d+)(?:\.([1-9]\d*))?$/) ?? [];
+  return minor && { minor, patch: patch && Number(patch) };
+}
+
+/**
  * Why `branch`, checked out at `root` where `git` runs, cannot be released
  * now. An empty list means it can. `config` is main's release.json. What main has and the branch does not is
  * for the next version, so it is neither compared nor in the way.
  */
 export function problems(git, root, branch, config) {
   const found = [];
-  if (!/^release\/\d+\.\d+$/.test(branch)) found.push(`Releases come from a release/X.Y branch, not ${branch}.`);
+  const named = releaseBranch(branch);
+  if (!named) found.push(`Releases come from a release/X.Y branch, or release/X.Y.Z for a patch, not ${branch}.`);
   const tag = lastTag(git);
   if (!tag) return [...found, "There is no release tag to count from. Before a project's first release, tag the commit it starts from as v0.0.0."];
+  // A patch branch makes one patch, the one after the last tag. Its name says
+  // which, so a wrong one is refused before anything else is compared.
+  const patch = `release/${nextPatch(tag.slice(1))}`;
+  if (named?.patch && branch !== patch) return [...found, `The last release is ${tag}, so the next patch comes from ${patch}, made from that tag, not from ${branch}.`];
   // Without this, the same version would be computed again, and a fix that
   // shipped in the last release could be missing from this one.
   if (!isAncestor(git, tag, "HEAD")) {
-    found.push(`${tag} is not in ${branch}. For the next version, merge the merge-up pull request first. For a patch, make ${branch} again from the tag.`);
+    found.push(`${tag} is not in ${branch}. For the next version, merge the merge-up pull request first. For a patch, make ${patch} from the tag.`);
   } else if (`v${currentVersion(root, config)}` !== tag) {
     found.push(`${branch} is at ${currentVersion(root, config)} but the last tag is ${tag}. Only the release workflow changes the version.`);
   }
   return found;
 }
 
-/** Whether a version is one that release/X.Y may ship: X.Y.0 or a patch of it. A dry run on main has nothing to compare with. */
-export const belongs = (version, branch) => branch === "main" || version.startsWith(`${branch.replace(/^release\//, "")}.`);
+/**
+ * Whether a version is one that the branch may ship: only X.Y.Z from
+ * release/X.Y.Z, and X.Y.0 or a patch of it from release/X.Y. A dry run on main
+ * has nothing to compare with.
+ */
+export function belongs(version, branch) {
+  if (branch === "main") return true;
+  const named = releaseBranch(branch);
+  if (!named) return false;
+  return named.patch ? version === `${named.minor}.${named.patch}` : version.startsWith(`${named.minor}.`);
+}
 
 /**
  * Commits that count as part of a release: what landed on the branch itself,

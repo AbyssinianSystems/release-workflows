@@ -67,12 +67,35 @@ test("a version changed by hand is refused", (t) => {
 
 test("only release branches are released", (t) => {
   const { root, git } = repo(t);
-  for (const branch of ["main", "feat/x", "release/v0.2.0", "release/next", "release/0.2.1"]) {
+  for (const branch of ["main", "feat/x", "release/v0.2.0", "release/next", "release/0.2.0", "release/0.2.1.1", "release/0.2.01"]) {
     assert.match(problems(git, root, branch, CONFIG).join(), /Releases come from a release\/X\.Y branch/, branch);
   }
 });
 
+test("a patch comes from a branch of its own, made from the last tag", (t) => {
+  const { root, git, commit } = repo(t);
+  git("checkout", "-q", "-b", "release/0.1.1");
+  commit("fix: a (#2)");
+  assert.deepEqual(problems(git, root, "release/0.1.1", CONFIG), []);
+  assert.match(problems(git, root, "release/0.1.2", CONFIG).join(), /last release is v0\.1\.0, so the next patch comes from release\/0\.1\.1/);
+  commitVersion(git, root, CONFIG, "0.1.1", "");
+  git("tag", "v0.1.1");
+  // A second patch is another branch. The first one can stay.
+  assert.match(problems(git, root, "release/0.1.1", CONFIG).join(), /next patch comes from release\/0\.1\.2/);
+  git("checkout", "-q", "-b", "release/0.1.2", "v0.1.1");
+  commit("fix: b (#3)");
+  assert.deepEqual(problems(git, root, "release/0.1.2", CONFIG), []);
+  // Made from main, or from the old branch, which lacks the version commit.
+  git("checkout", "-q", "-B", "release/0.1.2", "v0.1.0");
+  assert.match(problems(git, root, "release/0.1.2", CONFIG).join(), /v0\.1\.1 is not in release\/0\.1\.2.*make release\/0\.1\.2 from the tag/);
+});
+
 test("a version belongs to the branch named for it", () => {
+  assert.ok(belongs("0.1.1", "release/0.1.1"));
+  assert.ok(!belongs("0.1.2", "release/0.1.1"));
+  assert.ok(!belongs("0.1.10", "release/0.1.1"));
+  assert.ok(!belongs("0.2.0", "release/0.1.1"));
+  assert.ok(!belongs("0.1.0", "feat/x"));
   assert.ok(belongs("0.1.0", "release/0.1"));
   assert.ok(belongs("0.1.12", "release/0.1"));
   assert.ok(!belongs("0.2.0", "release/0.1"));

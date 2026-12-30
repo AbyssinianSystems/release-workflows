@@ -56,6 +56,25 @@ Always read from `main`.
 | `approvalNote` | A reminder on the run's page. Optional |
 | `mergeUpNote` | A sentence for the merge-up pull request. Optional |
 
+### Release branches
+
+| Branch | Made from | Releases |
+|---|---|---|
+| `release/X.Y` | `main` | X.Y.0 |
+| `release/X.Y.Z` | the last tag, always `vX.Y.(Z-1)` | that one patch, fixes only |
+
+A patch gets a new branch each time, so no branch has to be deleted or moved first:
+
+```sh
+git push origin 'v0.5.0^{commit}:refs/heads/release/0.5.1'
+```
+
+Or open the tag on GitHub, type `release/0.5.1` in the branch menu and create it from there. Only the organization's owner can, because of the lock.
+
+- The branch and its tag reach `main` through `merge-up/X.Y`, like the rest of that version. If a newer `release/X.Y` is open, they go there first.
+- `release/X.Y` made again from the tag still releases a patch too.
+- A project's CI has to run on pushes to `release/[0-9]*`. That pattern, also in the rulesets, covers both kinds.
+
 ### Steps of its own
 
 A job that must pass before the approval, such as a container image, goes between `start` and `finish`, and `finish` names it in `needs`. A job for after publishing needs `finish` and `if: inputs.mode == 'release'`.
