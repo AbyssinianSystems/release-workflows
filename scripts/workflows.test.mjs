@@ -194,6 +194,8 @@ test("the parts reach package.sh, and a commit without build-part.sh is packed t
     write("build-part.sh", ['echo "$1" >"$2/program"', 'chmod +x "$2/program"']);
     assert.equal(release("a"), "one\ntwo\n");
     assert.match(readFileSync(join(temp, "output"), "utf8"), /^archive=app\.zip$/m);
+    mkdirSync(join(temp, "bad"));
+    assert.throws(() => run(script(parts.build, "Pack"), "bad", { TAG: "v1.0.0", NAMES: "one, two" }), /parse error/);
     write("build-part.sh", []);
     assert.throws(() => release("b"), /put nothing in its folder/);
     rmSync(join(project, "scripts/build-part.sh"));

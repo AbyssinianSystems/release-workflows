@@ -28,7 +28,7 @@ The project keeps:
 - `.github/release.json`, see below.
 - `scripts/package.sh TAG`: builds and packs. The last line it prints is the archive, a `.zip` or `.tar.gz`.
 - `scripts/check-archive.sh ARCHIVE VERSION FOLDER`: tests the archive, already unpacked in `FOLDER`.
-- `scripts/build-part.sh PART FOLDER`: only for `build-parts.yml`. Builds one of the names in its `parts` input into `FOLDER`. `scripts/package.sh` then gets the folder with all of them in `PARTS`, and builds none itself.
+- `scripts/build-part.sh PART FOLDER`: only for `build-parts.yml`. Builds one of the names in its `parts` input into `FOLDER`. `scripts/package.sh` then gets the folder with all of them in `PARTS`, and builds none itself. The names come from `main` and the script from the released commit, so adding or renaming a part stops patches of versions whose script does not know it.
 - `scripts/setup-build.sh`: installs system packages. Optional.
 - `rust-toolchain.toml`, with a pinned version.
 - `CHANGELOG.md` with a `## [Unreleased]` section. What is written there goes first in the next version's section. The entries from the pull request titles follow, by type and then by scope.

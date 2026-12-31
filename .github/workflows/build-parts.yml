@@ -16,7 +16,9 @@ name: Build in parts and test
 #                               name, and builds none of them
 #
 # A commit from before the project had build-part.sh, such as a patch of an older
-# version, still works: its package.sh builds everything in the last job.
+# version, still works: its package.sh builds everything in the last job. But
+# `parts` comes from main and the script from the commit, so a part that is added
+# or renamed later stops patches of versions whose script does not know it.
 #
 # A file of its own, not an option of build.yml: that would leave skipped jobs in
 # every run without parts, and check-run.mjs refuses a run with a skipped job.
@@ -210,8 +212,10 @@ jobs:
           mkdir "$RUNNER_TEMP/parts"
           PARTS="$(cd "$RUNNER_TEMP/parts" && pwd)"
           export PARTS
+          # In a variable first: a failure inside `for` would not stop the step.
           # jq ends its lines with a carriage return on Windows.
-          for part in $(jq -r '.[]' <<<"$NAMES" | tr -d '\r'); do
+          names="$(jq -r '.[]' <<<"$NAMES" | tr -d '\r')"
+          for part in $names; do
             (cd "$PARTS" && tar xf "../part-files/$part.tar")
           done
           archive="$(bash scripts/package.sh "$TAG" | tail -n 1)"
