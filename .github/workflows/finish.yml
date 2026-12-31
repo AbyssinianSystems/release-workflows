@@ -1,6 +1,6 @@
 name: Finish a release
 
-# The second half of a project's release. It takes what build.yml made:
+# The second half of a project's release. It takes what build.yml or build-parts.yml made:
 #
 #   ready     every job of the run passed, and the files are the ones the
 #             project's .github/release.json lists
