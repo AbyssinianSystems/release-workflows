@@ -17,8 +17,8 @@ const needs = (job) => (job.match(/^    needs: \[?([^\]\n]*)\]?$/m)?.[1] ?? "").
 /** A job's permissions, without the comments behind them. */
 const permissions = (job) => (job.match(/^    permissions:\n((?:      .*\n)+)/m)?.[1] ?? "").split("\n").map((line) => line.replace(/ #.*/, "").trim()).filter(Boolean).sort();
 const folder = ".github/workflows/";
-const shared = ["start.yml", "build.yml", "finish.yml", "merge-up.yml"];
-const [start, build, finish, mergeUp] = shared.map((name) => jobs(folder + name));
+const shared = ["start.yml", "build.yml", "build-parts.yml", "finish.yml", "merge-up.yml"];
+const [start, build, parts, finish, mergeUp] = shared.map((name) => jobs(folder + name));
 const caller = jobs("examples/release.yml");
 const all = [...readdirSync(new URL(folder, root)).map((name) => folder + name), "examples/release.yml", "examples/merge-up.yml"];
 
@@ -64,7 +64,7 @@ test("nothing is tagged or published without the approval", () => {
   assert.doesNotMatch(caller.finish, /^    if:/m);
   assert.deepEqual(needs(caller.finish), Object.keys(caller).filter((name) => name !== "finish"));
   // The app's token, which is what can tag, exists only after it.
-  for (const [name, job] of Object.entries({ ...start, ...build, ...finish })) if (name !== "publish") assert.doesNotMatch(job, /create-github-app-token/, name);
+  for (const [name, job] of [start, build, parts, finish].flatMap(Object.entries)) if (name !== "publish") assert.doesNotMatch(job, /create-github-app-token/, name);
 });
 
 test("what is published is what was checked", () => {
@@ -89,6 +89,7 @@ test("each job gets only the access it needs", () => {
   for (const name of shared) assert.match(read(folder + name), /^permissions: \{\}$/m, name);
   assert.deepEqual(permissions(start.plan), ["contents: read", "pull-requests: read"]);
   assert.deepEqual(permissions(build.build), ["contents: read"]);
+  for (const [name, job] of Object.entries(parts)) assert.deepEqual(permissions(job), ["contents: read"], name);
   assert.deepEqual(permissions(finish.ready), ["actions: read", "contents: read"]);
   assert.deepEqual(permissions(finish.publish), ["id-token: write"]);
   assert.deepEqual(permissions(finish.cleanup), ["contents: write"]);
@@ -137,7 +138,28 @@ test("only a dry run saves the cache, and the version commit is tested", () => {
   assert.match(build.build, /fetch\.sh commit "\$SHA" project/);
   assert.match(build.build, /- run: cargo test --workspace --locked$/m);
   assert.doesNotMatch(build.build, /continue-on-error/);
-  for (const path of all.filter((p) => !p.endsWith("/build.yml"))) assert.doesNotMatch(read(path), /cache:|actions\/cache|rust-cache/, path);
+  for (const path of all.filter((p) => !/\/build(-parts)?\.yml$/.test(p))) assert.doesNotMatch(read(path), /cache:|actions\/cache|rust-cache/, path);
+});
+
+test("building in parts packs only what this run built and tested, and checks it like build.yml", () => {
+  assert.deepEqual(needs(parts.build), ["test", "part"]);
+  for (const [name, job] of Object.entries(parts)) {
+    // A status function would pack without the tests; a skipped job stops the release.
+    assert.doesNotMatch(job, /^    if:|continue-on-error/m, name);
+    assert.match(job, /fetch\.sh commit "\$SHA" project/, name);
+    // Only a dry run saves a cache, and no two jobs share one.
+    for (const step of job.split(/^      - /m).filter((s) => s.includes("rust-cache@"))) assert.match(step, /save-if: \$\{\{ inputs\.mode == 'dry-run' \}\}/, name);
+  }
+  assert.match(parts.test, /- run: cargo test --workspace --locked$/m);
+  const keys = Object.values({ ...parts, old: build.build }).flatMap((job) => job.match(/shared-key: .*/g) ?? []);
+  assert.equal(new Set(keys).size, 3);
+  assert.equal(keys.length, 3);
+  // From the packed archive on, both do the same.
+  const checks = (job) => job.slice(job.indexOf("- name: Unpack"));
+  assert.match(checks(build.build), /check-glibc[^]*check-archive[^]*release-files-/);
+  assert.equal(checks(parts.build).trim(), checks(build.build).trim());
+  // finish.yml publishes every artifact with that name.
+  assert.doesNotMatch(parts.part, /name: release-files-/);
 });
 
 test("macOS comes after everything cheaper", () => {

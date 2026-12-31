@@ -1,0 +1,246 @@
+name: Build in parts and test
+
+# What build.yml does, with the slow work side by side. On each of the systems:
+#
+#   test     the project's tests
+#   part     one job for each of the `parts`
+#   build    packs what those built and checks the packed files, once all passed
+#
+# For a project whose archive holds programs that share no compiled output. It
+# costs more runners. The project brings the same scripts as for build.yml, and:
+#
+#   scripts/build-part.sh PART FOLDER
+#                               builds one part into FOLDER, which is empty
+#   scripts/package.sh TAG      as for build.yml, but when PARTS is set it packs
+#                               the parts from there, each in a folder with its
+#                               name, and builds none of them
+#
+# A file of its own, not an option of build.yml: that would leave skipped jobs in
+# every run without parts, and check-run.mjs refuses a run with a skipped job.
+
+on:
+  workflow_call:
+    inputs:
+      sha:
+        description: The commit to build
+        type: string
+        required: true
+      tag:
+        description: The version in the archive's name, such as v0.2.0
+        type: string
+        required: true
+      mode:
+        description: The release's mode. Only a dry run saves the build cache
+        type: string
+        required: true
+      systems:
+        description: The runners to build on, as a JSON list
+        type: string
+        required: true
+      parts:
+        description: What to build in jobs of its own, as a JSON list of names for scripts/build-part.sh
+        type: string
+        required: true
+      glibc:
+        description: The newest glibc a Linux program may need, such as 2.39. Empty checks nothing
+        type: string
+        default: ''
+      cache-workspaces:
+        description: What to cache, one `folder -> target folder` per line. The project is in the folder `project`
+        type: string
+        default: project
+      timeout-minutes:
+        description: How long one job may take. GitHub itself stops a job after 360
+        type: number
+        default: 90
+
+permissions: {}
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.systems) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+        working-directory: project
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: shared
+          persist-credentials: false
+      - name: Check out the project
+        working-directory: .
+        env:
+          TOKEN: ${{ github.token }}
+          SHA: ${{ inputs.sha }}
+        run: shared/scripts/fetch.sh commit "$SHA" project
+      - name: System packages
+        run: if [[ -f scripts/setup-build.sh ]]; then bash scripts/setup-build.sh; fi
+      - name: Rust, from rust-toolchain.toml
+        run: rustup toolchain install
+      # As in build.yml: compiled dependencies only, saved by a dry run only. Each
+      # job has its own, because they compile different things.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: release-test-${{ matrix.os }}
+          save-if: ${{ inputs.mode == 'dry-run' }}
+          workspaces: ${{ inputs.cache-workspaces }}
+      # Formatting and clippy are not repeated: start.yml sees that CI passed.
+      - run: cargo test --workspace --locked
+
+  part:
+    name: part (${{ matrix.part }}, ${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.systems) }}
+        part: ${{ fromJSON(inputs.parts) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+        working-directory: project
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: shared
+          persist-credentials: false
+      - name: Check out the project
+        working-directory: .
+        env:
+          TOKEN: ${{ github.token }}
+          SHA: ${{ inputs.sha }}
+        run: shared/scripts/fetch.sh commit "$SHA" project
+      - name: System packages
+        run: if [[ -f scripts/setup-build.sh ]]; then bash scripts/setup-build.sh; fi
+      - name: Rust, from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: release-part-${{ matrix.part }}-${{ matrix.os }}
+          save-if: ${{ inputs.mode == 'dry-run' }}
+          workspaces: ${{ inputs.cache-workspaces }}
+      # In a tar file, because an artifact does not keep which files can be run.
+      - name: Build the part
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/parts/$PART"
+          folder="$(cd "$RUNNER_TEMP/parts/$PART" && pwd)"
+          bash scripts/build-part.sh "$PART" "$folder"
+          [[ -n "$(ls -A "$folder")" ]] || { echo "::error::scripts/build-part.sh put nothing in its folder for '$PART'."; exit 1; }
+          cd "$folder/.."
+          tar cf "../$PART.tar" "$PART"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # Not `release-files-`: finish.yml publishes everything with that name.
+          name: build-part-${{ matrix.part }}-${{ matrix.os }}
+          overwrite: true
+          if-no-files-found: error
+          # As long as failed jobs can be re-run.
+          retention-days: 30
+          path: ${{ runner.temp }}/${{ matrix.part }}.tar
+
+  build:
+    name: build (${{ matrix.os }})
+    needs: [test, part]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.systems) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+        working-directory: project
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: shared
+          persist-credentials: false
+      - name: Check out the project
+        working-directory: .
+        env:
+          TOKEN: ${{ github.token }}
+          SHA: ${{ inputs.sha }}
+        run: shared/scripts/fetch.sh commit "$SHA" project
+      - name: System packages
+        run: if [[ -f scripts/setup-build.sh ]]; then bash scripts/setup-build.sh; fi
+      - name: Rust, from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: build-part-*-${{ matrix.os }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/part-files
+      - name: Pack
+        id: package
+        env:
+          TAG: ${{ inputs.tag }}
+          NAMES: ${{ inputs.parts }}
+        run: |
+          mkdir "$RUNNER_TEMP/parts"
+          PARTS="$(cd "$RUNNER_TEMP/parts" && pwd)"
+          export PARTS
+          # jq ends its lines with a carriage return on Windows.
+          for part in $(jq -r '.[]' <<<"$NAMES" | tr -d '\r'); do
+            (cd "$PARTS" && tar xf "../part-files/$part.tar")
+          done
+          archive="$(bash scripts/package.sh "$TAG" | tail -n 1)"
+          [[ -s "$archive" ]] || { echo "::error::scripts/package.sh has to print the archive's path last, not '$archive'."; exit 1; }
+          cd "$(dirname "$archive")"
+          name="$(basename "$archive")"
+          # macOS has no sha256sum. Git Bash marks a binary file with a star.
+          if command -v sha256sum >/dev/null; then sum="$(sha256sum "$name")"; else sum="$(shasum -a 256 "$name")"; fi
+          printf '%s  %s\n' "${sum%% *}" "$name" >"$name.sha256"
+          echo "archive=$archive" >>"$GITHUB_OUTPUT"
+      # From here on only the unpacked archive is used, as a user would get it.
+      - name: Unpack
+        env:
+          ARCHIVE: ${{ steps.package.outputs.archive }}
+        run: |
+          mkdir "$RUNNER_TEMP/unpacked"
+          case "$ARCHIVE" in
+            # Windows' own tar reads zip files. Git Bash has no unzip.
+            *.zip) /c/Windows/System32/tar.exe -xf "$ARCHIVE" -C "$RUNNER_TEMP/unpacked" ;;
+            *) tar xzf "$ARCHIVE" -C "$RUNNER_TEMP/unpacked" ;;
+          esac
+      - name: Oldest Linux it runs on
+        if: runner.os == 'Linux' && inputs.glibc != ''
+        env:
+          GLIBC: ${{ inputs.glibc }}
+        run: ../shared/scripts/check-glibc.sh "$RUNNER_TEMP/unpacked" "$GLIBC"
+      - name: Check the archive
+        env:
+          ARCHIVE: ${{ steps.package.outputs.archive }}
+          TAG: ${{ inputs.tag }}
+        run: bash scripts/check-archive.sh "$ARCHIVE" "${TAG#v}" "$RUNNER_TEMP/unpacked"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files-${{ matrix.os }}
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 90
+          path: |
+            project/${{ steps.package.outputs.archive }}
+            project/${{ steps.package.outputs.archive }}.sha256

@@ -8,6 +8,7 @@ Shared GitHub Actions workflows that build, approve, tag and publish releases fo
 |---|---|
 | `start.yml` | Checks who started it, the approval setup and that CI passed. Works out the version and commits it to `refs/cut/<run id>` |
 | `build.yml` | Tests, builds, packs and checks that commit on each system |
+| `build-parts.yml` | The same with the tests and each part of the archive in jobs of their own, side by side. Used instead of `build.yml` |
 | `finish.yml` | Checks the files, waits for the approval, then tags and publishes them |
 | `merge-up.yml` | Brings release branches and released tags to `main` with a pull request |
 | `ci.yml` | Tests this repository |
@@ -27,6 +28,7 @@ The project keeps:
 - `.github/release.json`, see below.
 - `scripts/package.sh TAG`: builds and packs. The last line it prints is the archive, a `.zip` or `.tar.gz`.
 - `scripts/check-archive.sh ARCHIVE VERSION FOLDER`: tests the archive, already unpacked in `FOLDER`.
+- `scripts/build-part.sh PART FOLDER`: only for `build-parts.yml`. Builds one of the names in its `parts` input into `FOLDER`. `scripts/package.sh` then gets the folder with all of them in `PARTS`, and builds none itself.
 - `scripts/setup-build.sh`: installs system packages. Optional.
 - `rust-toolchain.toml`, with a pinned version.
 - `CHANGELOG.md` with a `## [Unreleased]` section. What is written there goes first in the next version's section. The entries from the pull request titles follow, by type and then by scope.
