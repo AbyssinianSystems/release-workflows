@@ -15,6 +15,9 @@ name: Build in parts and test
 #                               the parts from there, each in a folder with its
 #                               name, and builds none of them
 #
+# A commit from before the project had build-part.sh, such as a patch of an older
+# version, still works: its package.sh builds everything in the last job.
+#
 # A file of its own, not an option of build.yml: that would leave skipped jobs in
 # every run without parts, and check-run.mjs refuses a run with a skipped job.
 
@@ -142,8 +145,13 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/parts/$PART"
           folder="$(cd "$RUNNER_TEMP/parts/$PART" && pwd)"
-          bash scripts/build-part.sh "$PART" "$folder"
-          [[ -n "$(ls -A "$folder")" ]] || { echo "::error::scripts/build-part.sh put nothing in its folder for '$PART'."; exit 1; }
+          # The workflow is main's, the commit can be a patch of an older version.
+          if [[ -f scripts/build-part.sh ]]; then
+            bash scripts/build-part.sh "$PART" "$folder"
+            [[ -n "$(ls -A "$folder")" ]] || { echo "::error::scripts/build-part.sh put nothing in its folder for '$PART'."; exit 1; }
+          else
+            echo "::warning::This commit has no scripts/build-part.sh, so its scripts/package.sh has to build everything."
+          fi
           cd "$folder/.."
           tar cf "../$PART.tar" "$PART"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // What the workflows must keep doing, whatever else changes in them.
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { gateProblems } from "./check-gate.mjs";
 
@@ -160,6 +163,45 @@ test("building in parts packs only what this run built and tested, and checks it
   assert.equal(checks(parts.build).trim(), checks(build.build).trim());
   // finish.yml publishes every artifact with that name.
   assert.doesNotMatch(parts.part, /name: release-files-/);
+});
+
+test("the parts reach package.sh, and a commit without build-part.sh is packed the old way", () => {
+  const script = (job, name) => job.match(new RegExp(`- name: ${name}\\n[^]*?run: \\|\\n((?: {10}.*\\n)+)`))[1].replace(/^ {10}/gm, "");
+  const temp = mkdtempSync(join(tmpdir(), "parts-"));
+  const project = join(temp, "project");
+  const write = (name, lines) => writeFileSync(join(project, "scripts", name), lines.join("\n"));
+  const run = (text, runner, env) =>
+    execFileSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", text], {
+      cwd: project,
+      env: { ...process.env, RUNNER_TEMP: join(temp, runner), GITHUB_OUTPUT: join(temp, "output"), ...env },
+      encoding: "utf8",
+    });
+  mkdirSync(join(project, "scripts"), { recursive: true });
+  const release = (runners) => {
+    // Each job has a runner of its own. The artifacts carry the tar files over.
+    const files = join(temp, runners, "part-files");
+    mkdirSync(files, { recursive: true });
+    for (const PART of ["one", "two"]) {
+      mkdirSync(join(temp, runners + PART));
+      run(script(parts.part, "Build the part"), runners + PART, { PART });
+      writeFileSync(join(files, `${PART}.tar`), readFileSync(join(temp, runners + PART, `${PART}.tar`)));
+    }
+    run(script(parts.build, "Pack"), runners, { TAG: "v1.0.0", NAMES: '["one", "two"]' });
+    return readFileSync(join(project, "app.zip"), "utf8");
+  };
+  try {
+    write("package.sh", ["set -e", 'test -x "$PARTS/one/program"', 'cat "$PARTS"/{one,two}/program >app.zip', "echo app.zip"]);
+    write("build-part.sh", ['echo "$1" >"$2/program"', 'chmod +x "$2/program"']);
+    assert.equal(release("a"), "one\ntwo\n");
+    assert.match(readFileSync(join(temp, "output"), "utf8"), /^archive=app\.zip$/m);
+    write("build-part.sh", []);
+    assert.throws(() => release("b"), /put nothing in its folder/);
+    rmSync(join(project, "scripts/build-part.sh"));
+    write("package.sh", ["echo old >app.zip", "echo app.zip"]);
+    assert.equal(release("c"), "old\n");
+  } finally {
+    rmSync(temp, { recursive: true });
+  }
 });
 
 test("macOS comes after everything cheaper", () => {
