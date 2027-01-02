@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { closes, conflicts, failed, plan } from "./merge-up.mjs";
+import { autoMerge, closes, conflicts, failed, plan } from "./merge-up.mjs";
 
 const SCRIPT = fileURLToPath(new URL("./merge-up.mjs", import.meta.url));
 const skip = process.platform === "win32" && "the stand-in for gh is a script";
@@ -18,10 +18,11 @@ const file = path.join(__dirname, "state.json");
 const s = JSON.parse(fs.readFileSync(file, "utf8"));
 const args = process.argv.slice(2);
 const save = (value) => { fs.writeFileSync(file, JSON.stringify(s)); console.log(JSON.stringify(value ?? null)); };
-if (args[0] === "pr") {
-  s.log.push(process.env.GH_TOKEN + " " + args.join(" "));
-  if (s.refuse) { save(); console.error("refused"); process.exit(1); }
-  s.pulls.find((p) => p.number === Number(args[2])).auto_merge = {};
+if (args[1] === "graphql") {
+  const id = args.find((arg) => arg.startsWith("id=")).slice(3);
+  s.log.push(process.env.GH_TOKEN + " auto-merge " + id + " " + args.join(" ").match(/mergeMethod: (\\w+)/)[1]);
+  if (s.refuse) { save(); console.error(s.refuse); process.exit(1); }
+  s.pulls.find((p) => p.node_id === id).auto_merge = {};
   save();
 } else if (args[1] === "-X") {
   const [, , method, url] = args, body = JSON.parse(fs.readFileSync(0, "utf8"));
@@ -29,7 +30,8 @@ if (args[0] === "pr") {
   const [, kind, number] = url.match(/^repos\\/o\\/r\\/(pulls|issues)(?:\\/(\\d+))?/);
   const list = s[kind];
   if (url.endsWith("/comments")) save();
-  else if (method === "POST") { const made = { number: s.next++, state: "open", auto_merge: null, html_url: "u", ...body }; list.push(made); save(made); }
+  else if (url.endsWith("/merge")) { s.merged = { number: Number(number), ...body }; save(); }
+  else if (method === "POST") { const made = { number: s.next, node_id: "PR_" + s.next++, state: "open", auto_merge: null, html_url: "u", ...body }; list.push(made); save(made); }
   else { const one = list.find((x) => x.number === Number(number)); Object.assign(one, body); save(one); }
 } else {
   const url = args[1].replace("repos/o/r/", "");
@@ -37,6 +39,7 @@ if (args[0] === "pr") {
   if ((m = url.match(/^pulls\\?state=open&base=(.*)&head=o:(.*)$/))) save(s.pulls.filter((p) => p.state === "open" && p.base === m[1] && p.head === m[2]));
   else if ((m = url.match(/^pulls\\/(\\d+)$/))) save({ body: s.bodies[m[1]] ?? s.pulls.find((p) => p.number === Number(m[1]))?.body ?? null });
   else if (url.startsWith("issues?")) save(s.issues.filter((i) => i.state === "open"));
+  else if (url.includes("/check-suites?")) save({ check_suites: s.suites });
   else if (url.startsWith("commits/")) save({ check_runs: s.checks });
   else process.exit(9);
 }
@@ -127,7 +130,7 @@ test("a fix goes to main in one pull request that closes its issues and merges i
   assert.equal(now.pulls[0].title, "chore: merge 0.5 into main");
   assert.match(now.pulls[0].body, /into the release branch\. Migrations keep their numbers\.\n/);
   assert.match(now.pulls[0].body, /Closes #3\nCloses #5$/);
-  assert.deepEqual(now.log, ["app POST pulls", "app pr merge 100 --repo o/r --auto --merge"]);
+  assert.deepEqual(now.log, ["app POST pulls", "app auto-merge PR_100 MERGE"]);
   assert.deepEqual(now.issues, []);
   assert.ok(r.has("origin/merge-up/0.5", fix));
   // Again, with nothing new.
@@ -175,11 +178,54 @@ test("a conflict opens one issue, a resolution pushed there is kept, and the iss
 test("a red pull request and a refused auto-merge are reported", { skip }, (t) => {
   const r = repo(t);
   r.land("release/0.5", "fix: a (#7)");
-  r.state({ refuse: true, checks: [{ name: "check (ubuntu-24.04)", conclusion: "failure" }, { name: "conventions", conclusion: "success" }] });
+  r.state({ refuse: "refused", checks: [{ name: "check (ubuntu-24.04)", conclusion: "failure" }, { name: "conventions", conclusion: "success" }] });
   const { status, issues } = r.run();
   assert.equal(status, 0);
   assert.match(issues[0].body, /Auto-merge could not be turned on for #100/);
   assert.match(issues[0].body, /#100 has failed checks: check \(ubuntu-24\.04\)\./);
+});
+
+const CLEAN = "GraphQL: Pull request Pull request is in clean status (enablePullRequestAutoMerge)";
+const suite = (head_branch, status, slug = "github-actions") => ({ head_branch, status, app: { slug } });
+
+test("a pull request that is green already is merged, at the commit that was checked", { skip }, (t) => {
+  const r = repo(t);
+  const fix = r.land("release/0.5", "fix: a (#7)");
+  r.state({ refuse: CLEAN, suites: [suite("release/0.5", "completed"), suite("merge-up/0.5", "completed")] });
+  const { status, out, merged, issues } = r.run();
+  assert.equal(status, 0, out);
+  assert.deepEqual(merged, { number: 100, merge_method: "merge", sha: fix });
+  assert.deepEqual(issues, []);
+});
+
+/** Runs autoMerge with what GitHub answers and which suites it lists, one of each per try. The last ones repeat. */
+function attempt(answers, listed, tries) {
+  const calls = { enable: 0, merge: 0, sleep: 0 };
+  const at = (list, n) => list[Math.min(n, list.length - 1)];
+  const result = autoMerge({
+    enable: () => {
+      const stderr = at(answers, calls.enable++);
+      if (stderr) throw Object.assign(new Error("gh"), { stderr });
+    },
+    suites: () => at(listed, calls.enable - 1),
+    merge: () => calls.merge++,
+    sleep: () => calls.sleep++,
+    tries,
+  }, "merge-up/0.5");
+  return { result, ...calls };
+}
+
+test("auto-merge waits for the pull request's own checks, and never merges on the release branch's", () => {
+  const before = suite("release/0.5", "completed");
+  const other = suite("refs/pull/100/head", "completed");
+  const unstable = CLEAN.replace("clean", "unstable");
+  assert.deepEqual(attempt([CLEAN, unstable, ""], [[before], [before, other]]), { result: true, enable: 3, merge: 0, sleep: 2 });
+  // Some have started, or finished, and others have not.
+  assert.deepEqual(attempt([CLEAN, ""], [[before, suite("merge-up/0.5", "completed"), suite("merge-up/0.5", "queued")]]), { result: true, enable: 2, merge: 0, sleep: 1 });
+  // They never start.
+  assert.deepEqual(attempt([CLEAN], [[before, suite("merge-up/0.5", "completed", "another-app")]], 3), { result: false, enable: 3, merge: 0, sleep: 2 });
+  // Any other answer is not waited for.
+  assert.deepEqual(attempt(["refused"], [[suite("merge-up/0.5", "completed")]]), { result: false, enable: 1, merge: 0, sleep: 0 });
 });
 
 test("a released tag is merged up, also when its branch is gone", { skip }, (t) => {

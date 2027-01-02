@@ -88,6 +88,38 @@ export const closes = (text) =>
 /** Checks of the pull request's commit that failed. */
 export const failed = (checks) => checks.filter((c) => ["failure", "timed_out", "action_required"].includes(c.conclusion)).map((c) => c.name);
 
+/**
+ * Has a pull request merge itself when it is green. Returns whether it will, or did.
+ *
+ * merge-up/<version> often is the release branch's own commit, so that branch's
+ * green checks count for the new pull request until its own have started. Until
+ * then GitHub refuses auto-merge, because nothing is left to wait for. So this
+ * waits for them, and merges by itself only when they are done. `gh pr merge
+ * --auto` must not be used here: it then merges at once, untested.
+ *
+ * `enable` throws GitHub's answer, `suites` lists the check suites of the commit.
+ */
+export function autoMerge({ enable, suites, merge, sleep, tries = 24 }, head) {
+  for (let left = tries; ; ) {
+    try {
+      enable();
+      return true;
+    } catch (error) {
+      console.log(String(error.stderr));
+      if (!/is in (clean|unstable) status/.test(String(error.stderr))) return false;
+    }
+    const own = suites().filter((suite) => suite.head_branch === head && suite.app?.slug === "github-actions");
+    if (own.length && own.every((suite) => suite.status === "completed")) {
+      merge();
+      return true;
+    }
+    if (!--left) return false;
+    sleep(5000);
+  }
+}
+
+const AUTO_MERGE = "mutation($id: ID!) { enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: MERGE }) { clientMutationId } }";
+
 const title = (version) => `Merging ${version} up is stuck`;
 
 function main() {
@@ -127,12 +159,13 @@ function main() {
 
     const todo = [];
     if (!pr.auto_merge) {
-      try {
-        gh(env.APP_TOKEN, "pr", "merge", String(pr.number), "--repo", repo, "--auto", "--merge");
-      } catch (error) {
-        console.log(String(error.stderr));
-        todo.push(`Auto-merge could not be turned on for #${pr.number}. Turn it on with a merge commit, or merge it when it is green.`);
-      }
+      const merges = autoMerge({
+        enable: () => gh(env.APP_TOKEN, "api", "graphql", "-f", `query=${AUTO_MERGE}`, "-f", `id=${pr.node_id}`),
+        suites: () => get(`commits/${made.sha}/check-suites?per_page=100`).check_suites,
+        merge: () => send(env.APP_TOKEN, "PUT", `pulls/${pr.number}/merge`, { merge_method: "merge", sha: made.sha }),
+        sleep: (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
+      }, head);
+      if (!merges) todo.push(`Auto-merge could not be turned on for #${pr.number}. Turn it on with a merge commit, or merge it when it is green.`);
     }
     const files = conflicts(git, `origin/${target}`, made.sha);
     if (files.length) todo.push(`#${pr.number} conflicts with \`${target}\` in ${files.join(", ")}.`);
