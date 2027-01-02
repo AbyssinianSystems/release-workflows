@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 const skip = process.platform === "win32" && "the stand-in for gh is a script";
 
 /** Releases `branch`, made from v0.1.0 with `commits` on it. */
-function release(t, { commits, branch = "release/0.2", mode = "release", format = "sha1", from = "0.1.0", files = {} }) {
+function release(t, { commits, branch = "release/0.2", mode = "release", format = "sha1", from = "0.1.0", files = {}, history }) {
   const dir = mkdtempSync(join(tmpdir(), "release-plan-test-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const [tree, origin, bin, plan] = ["tree", "origin.git", "bin", "plan"].map((name) => join(dir, name));
@@ -38,7 +38,8 @@ function release(t, { commits, branch = "release/0.2", mode = "release", format 
   git("commit", "-q", "-m", `chore(release): ${from}`);
   git("tag", `v${from}`);
   git("checkout", "-q", "-B", branch);
-  for (const message of commits) git("commit", "-q", "--allow-empty", "-m", message);
+  for (const message of commits ?? []) git("commit", "-q", "--allow-empty", "-m", message);
+  history?.(git, write);
   const run = (name, ...args) => {
     const { status, stdout, stderr } = spawnSync(process.execPath, [fileURLToPath(new URL(name, import.meta.url)), tree, tree, branch, mode, ...args], { env, encoding: "utf8" });
     return { status, out: stdout + stderr };
@@ -107,6 +108,50 @@ test("the notes group entries by scope under each type", { skip }, (t) => {
   const plain = (text) => text.replace(/ \(\[[0-9a-f]{7}\]\([^)]*\)\)/g, "").replace(/\[(#\d+)\]\([^)]*\)/g, "$1");
   assert.equal(plain(notes).replace(/^## .*\n\n/, ""), expected);
   assert.ok(plain(show("CHANGELOG.md")).endsWith(`Back up first.\n\n${expected.trim()}`), "the changelog has the same text");
+});
+
+test("what the last release shipped as a copy is not listed again", { skip }, (t) => {
+  const { planned, notes } = release(t, {
+    history(git, write) {
+      const commit = (message) => git("commit", "-q", "--allow-empty", "-m", message);
+      commit("fix(ui): copied (#2)");
+      commit("fix(ui): copied under another number (#3)");
+      commit("fix(ui): copied and taken back (#4)");
+      commit("feat: new (#5)");
+      git("checkout", "-q", "-b", "release/0.1.1", "v0.1.0");
+      commit("fix(ui): copied (#2)");
+      commit("fix(ui): copied under another number (#3) (#6)");
+      commit("fix(ui): copied and taken back (#4)");
+      commit(`revert: copied and taken back (#7)\n\nThis reverts commit ${git("rev-parse", "HEAD")}.`);
+      write("Cargo.toml", '[workspace.package]\nversion = "0.1.1"\n');
+      write("Cargo.lock", '[[package]]\nname = "app"\nversion = "0.1.1"\n');
+      git("commit", "-q", "-a", "-m", "chore(release): 0.1.1");
+      git("tag", "v0.1.1");
+      git("checkout", "-q", "release/0.2");
+      git("merge", "-q", "--no-ff", "-m", "chore: merge 0.1 into main (#8)", "v0.1.1");
+      commit("fix(ui): copied (#9)");
+    },
+  });
+  assert.equal(planned.status, 0, planned.out);
+  const entries = [...notes.matchAll(/^\* (.*?) \(\[(#\d+)\]/gm)].map(([, text, number]) => `${text} ${number}`);
+  // #9 came after the release, so it is a second fix with the same title.
+  assert.deepEqual(entries, ["new #5", "copied #9", "copied and taken back #4"]);
+});
+
+test("numbers in the text of a merge commit are not listed, and what it breaks is", { skip }, (t) => {
+  const { planned, notes } = release(t, {
+    history(git) {
+      git("checkout", "-q", "-b", "work");
+      git("commit", "-q", "--allow-empty", "-m", "feat: one (#2)");
+      git("checkout", "-q", "release/0.2");
+      const text = "| one | #2 | Closes #40 |\n\nLeft out: the fixes (#41, #42).\n\nBREAKING CHANGE: move your data\nfirst\n\nNot tested: #43";
+      git("merge", "-q", "--no-ff", "-m", `feat: bring some (#3)\n\n${text}`, "work");
+    },
+  });
+  assert.equal(planned.status, 0, planned.out);
+  assert.match(notes, /BREAKING CHANGES\n\n\* move your data\nfirst\n\n### Features/);
+  assert.match(notes, /\* bring some .*#3/);
+  assert.doesNotMatch(notes, /#4\d/);
 });
 
 test("a breaking change stays below 1.0, and counts as major after it", { skip }, (t) => {

@@ -31,7 +31,7 @@ The project keeps:
 - `scripts/build-part.sh PART FOLDER`: only for `build-parts.yml`. Builds one of the names in its `parts` input into `FOLDER`. `scripts/package.sh` then gets the folder with all of them in `PARTS`, and builds none itself. The names come from `main` and the script from the released commit, so adding or renaming a part stops patches of versions whose script does not know it.
 - `scripts/setup-build.sh`: installs system packages. Optional.
 - `rust-toolchain.toml`, with a pinned version.
-- `CHANGELOG.md` with a `## [Unreleased]` section. What is written there goes first in the next version's section. The entries from the pull request titles follow, by type and then by scope.
+- `CHANGELOG.md` with a `## [Unreleased]` section. What is written there goes first in the next version's section. The entries from the pull request titles follow, by type and then by scope. A fix that the last release already shipped as a cherry-pick is left out, as long as both commits have the same title. Of a merge commit only the title and a `BREAKING CHANGE:` paragraph are read.
 
 A `.releaserc` file is not needed: the settings are in `scripts/plan.mjs`.
 
